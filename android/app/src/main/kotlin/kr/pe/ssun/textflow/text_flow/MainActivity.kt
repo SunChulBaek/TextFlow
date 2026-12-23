@@ -1,22 +1,32 @@
 package kr.pe.ssun.textflow.text_flow
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 private const val smsEventsChannel = "textflow/sms_events"
 private const val smsStoreChannel = "textflow/sms_store"
 private const val filterConfigChannel = "textflow/filter_config"
+private const val systemControlChannel = "textflow/system_control"
+private const val forwardingHistoryChannel = "textflow/forwarding_history"
 
 private const val smsStoreName = "textflow_sms_store"
 private const val keyAddress = "address"
 private const val keyBody = "body"
 private const val keyReceivedAt = "receivedAt"
 private const val keyMessageType = "messageType"
+private const val mainActivityTag = "TextFlowMainActivity"
 
 object SmsStorage {
 	fun save(context: Context, event: Map<String, Any?>) {
@@ -54,6 +64,7 @@ object SmsStorage {
 }
 
 object SmsEventBridge {
+	private const val MAX_PENDING_EVENTS = 50
 	private val mainHandler = Handler(Looper.getMainLooper())
 	private var eventSink: EventChannel.EventSink? = null
 	private val pendingEvents = mutableListOf<Map<String, Any?>>()
@@ -71,12 +82,29 @@ object SmsEventBridge {
 
 	fun dispatch(event: Map<String, Any?>) {
 		mainHandler.post {
-			eventSink?.success(event) ?: pendingEvents.add(event)
+			val sink = eventSink
+			if (sink != null) {
+				sink.success(event)
+			} else {
+				if (pendingEvents.size >= MAX_PENDING_EVENTS) {
+					pendingEvents.removeAt(0)
+				}
+				pendingEvents.add(event)
+			}
 		}
 	}
 }
 
 class MainActivity : FlutterActivity() {
+	private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+		Thread(runnable, "TextFlowMainIo")
+	}
+
+	override fun onDestroy() {
+		ioExecutor.shutdown()
+		super.onDestroy()
+	}
+
 	override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 		super.configureFlutterEngine(flutterEngine)
 
@@ -117,6 +145,100 @@ class MainActivity : FlutterActivity() {
 					else -> result.notImplemented()
 				}
 			}
+
+		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, systemControlChannel)
+			.setMethodCallHandler { call, result ->
+				when (call.method) {
+					"getReliabilityStatus" -> {
+						result.success(buildReliabilityStatus())
+					}
+					"requestIgnoreBatteryOptimizations" -> {
+						val launched = openBatteryOptimizationSettings()
+						result.success(launched)
+					}
+					"setMonitorServiceEnabled" -> {
+						val enabled = call.arguments as? Boolean ?: false
+						MonitorServicePrefs.setEnabled(applicationContext, enabled)
+						val operationResult = runCatching {
+							if (enabled) {
+								SmsMonitorService.start(applicationContext)
+							} else {
+								SmsMonitorService.stop(applicationContext)
+							}
+						}
+						if (operationResult.isFailure) {
+							val error = operationResult.exceptionOrNull()
+							Log.e(mainActivityTag, "감지 서비스 상태 변경 실패 (enabled=$enabled)", error)
+							MonitorServicePrefs.setEnabled(applicationContext, SmsMonitorService.isRunning())
+							result.error("SERVICE_ERROR", error?.message ?: "서비스 시작/중지 실패", null)
+						} else {
+							result.success(buildReliabilityStatus())
+						}
+					}
+					"seedMmsWatermark" -> {
+						ioExecutor.execute {
+							MmsInboxProcessor.seedWatermarkIfNeeded(applicationContext)
+						}
+						result.success(true)
+					}
+					else -> result.notImplemented()
+				}
+			}
+
+		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, forwardingHistoryChannel)
+			.setMethodCallHandler { call, result ->
+				when (call.method) {
+					"getHistory" -> {
+						val entries = ForwardingHistoryStorage.loadAll(applicationContext)
+						result.success(entries.map { it.toChannelMap() })
+					}
+					"clearHistory" -> {
+						ForwardingHistoryStorage.clear(applicationContext)
+						result.success(true)
+					}
+					else -> result.notImplemented()
+				}
+			}
+	}
+
+	private fun buildReliabilityStatus(): Map<String, Any> {
+		val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+		val isBatteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+			powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+		} else {
+			true
+		}
+
+		return mapOf(
+			"isBatteryOptimizationIgnored" to isBatteryIgnored,
+			"isMonitorServiceEnabled" to MonitorServicePrefs.isEnabled(applicationContext),
+			"isMonitorServiceRunning" to SmsMonitorService.isRunning(),
+		)
+	}
+
+	private fun openBatteryOptimizationSettings(): Boolean {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+			return false
+		}
+
+		val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+			data = Uri.parse("package:$packageName")
+		}
+		val launchedDirect = runCatching {
+			startActivity(directIntent)
+			true
+		}.getOrDefault(false)
+		if (launchedDirect) {
+			return true
+		}
+
+		val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+		return runCatching {
+			startActivity(fallbackIntent)
+			true
+		}.onFailure { error ->
+			Log.e(mainActivityTag, "배터리 최적화 설정 화면 열기 실패", error)
+		}.getOrDefault(false)
 	}
 }
 
@@ -132,5 +254,7 @@ private fun ForwardingFilterConfig.toChannelMap(): Map<String, Any?> {
 		"senderConditions" to senderConditions,
 		"messageConditions" to messageConditions,
 		"destinations" to destinations,
+		"keepHistory" to keepHistory,
+		"notifyResult" to notifyResult,
 	)
 }

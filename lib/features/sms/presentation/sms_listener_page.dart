@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../../filters/models/filter_models.dart';
 import '../../filters/presentation/filter_create_wizard_page.dart';
+import '../../history/presentation/forwarding_history_page.dart';
 import '../models/sms_event.dart';
 
 class SmsListenerPage extends StatefulWidget {
@@ -21,12 +22,18 @@ class _SmsListenerPageState extends State<SmsListenerPage>
   static const EventChannel _smsEvents = EventChannel('textflow/sms_events');
   static const MethodChannel _smsStore = MethodChannel('textflow/sms_store');
   static const MethodChannel _filterConfig = MethodChannel('textflow/filter_config');
+  static const MethodChannel _systemControl = MethodChannel('textflow/system_control');
 
   StreamSubscription<dynamic>? _smsSubscription;
   PermissionStatus? _permissionStatus;
   String _statusMessage = '초기화 중...';
   String? _errorMessage;
   bool _isListening = false;
+  bool _reliabilityLoaded = false;
+  bool _isBatteryOptimizationIgnored = true;
+  bool _isMonitorServiceEnabled = false;
+  bool _isMonitorServiceRunning = false;
+  bool _isUpdatingService = false;
   int _nextFilterId = 1;
   final List<ForwardingFilter> _filters = [];
 
@@ -49,6 +56,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshLatestSmsFromStore());
+      unawaited(_refreshReliabilityStatus());
     }
   }
 
@@ -67,6 +75,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
 
     await _refreshLatestSmsFromStore();
     await _requestPermissionAndStartListening();
+    await _refreshReliabilityStatus();
   }
 
   Future<void> _requestPermissionAndStartListening() async {
@@ -97,7 +106,9 @@ class _SmsListenerPageState extends State<SmsListenerPage>
         return;
       }
 
+      await _seedMmsWatermark();
       await _startListening();
+      await _ensureMonitorServiceIfEnabled();
     } on MissingPluginException catch (error) {
       if (!mounted) {
         return;
@@ -201,6 +212,254 @@ class _SmsListenerPageState extends State<SmsListenerPage>
         _errorMessage = '최근 메시지 복원 실패: $error';
       });
     }
+  }
+
+  Future<void> _seedMmsWatermark() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      await _systemControl.invokeMethod('seedMmsWatermark');
+    } on MissingPluginException {
+      // Android 네이티브 구현이 없는 테스트/플랫폼에서는 무시합니다.
+    } catch (_) {
+      // 워터마크 초기화 실패는 치명적이지 않으므로 수신 시 재시도합니다.
+    }
+  }
+
+  Future<void> _refreshReliabilityStatus() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      final status = await _systemControl.invokeMapMethod<Object?, Object?>(
+        'getReliabilityStatus',
+      );
+      if (status == null || !mounted) {
+        return;
+      }
+      setState(() {
+        _reliabilityLoaded = true;
+        _isBatteryOptimizationIgnored = _asBool(
+          status['isBatteryOptimizationIgnored'],
+          fallback: true,
+        );
+        _isMonitorServiceEnabled = _asBool(
+          status['isMonitorServiceEnabled'],
+          fallback: false,
+        );
+        _isMonitorServiceRunning = _asBool(
+          status['isMonitorServiceRunning'],
+          fallback: false,
+        );
+      });
+    } on MissingPluginException {
+      // 테스트/비안드로이드 환경 무시
+    } catch (_) {
+      // 상태 조회 실패는 UI에 치명적이지 않음
+    }
+  }
+
+  Future<void> _ensureMonitorServiceIfEnabled() async {
+    await _refreshReliabilityStatus();
+    if (_isMonitorServiceEnabled && !_isMonitorServiceRunning) {
+      await _setMonitorServiceEnabled(true, requestNotificationPermission: false);
+    }
+  }
+
+  Future<void> _setMonitorServiceEnabled(
+    bool enabled, {
+    bool requestNotificationPermission = true,
+  }) async {
+    if (!Platform.isAndroid || _isUpdatingService) {
+      return;
+    }
+
+    if (enabled && _permissionStatus?.isGranted != true) {
+      await _requestPermissionAndStartListening();
+      if (_permissionStatus?.isGranted != true || !mounted) {
+        return;
+      }
+    }
+
+    if (enabled && requestNotificationPermission) {
+      try {
+        final notifStatus = await Permission.notification.status;
+        if (!notifStatus.isGranted) {
+          await Permission.notification.request();
+        }
+      } catch (_) {
+        // Android 12 이하 등에서는 무시
+      }
+    }
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _isUpdatingService = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final status = await _systemControl.invokeMapMethod<Object?, Object?>(
+        'setMonitorServiceEnabled',
+        enabled,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _reliabilityLoaded = true;
+        if (status != null) {
+          _isBatteryOptimizationIgnored = _asBool(
+            status['isBatteryOptimizationIgnored'],
+            fallback: _isBatteryOptimizationIgnored,
+          );
+          _isMonitorServiceEnabled = _asBool(
+            status['isMonitorServiceEnabled'],
+            fallback: enabled,
+          );
+          _isMonitorServiceRunning = _asBool(
+            status['isMonitorServiceRunning'],
+            fallback: enabled,
+          );
+        } else {
+          _isMonitorServiceEnabled = enabled;
+          _isMonitorServiceRunning = enabled;
+        }
+      });
+      // Foreground Service onCreate/onDestroy 비동기 완료 후 실제 실행 상태를 한 번 더 동기화합니다.
+      unawaited(
+        Future<void>.delayed(
+          const Duration(milliseconds: 300),
+          _refreshReliabilityStatus,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage = '백그라운드 감지 서비스 변경 실패: $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUpdatingService = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _requestIgnoreBatteryOptimizations() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      await _systemControl.invokeMethod('requestIgnoreBatteryOptimizations');
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage = '배터리 최적화 설정 화면 열기 실패: $error';
+      });
+    }
+  }
+
+  Widget _buildReliabilityCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Container(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  _isMonitorServiceRunning
+                      ? Icons.shield_outlined
+                      : Icons.notifications_paused_outlined,
+                  size: 20,
+                  color: _isMonitorServiceRunning
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '백그라운드 감지 서비스',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        _isMonitorServiceRunning
+                            ? '실행 중 · 절전/지연 MMS 수신 보강'
+                            : '꺼짐 · 절전 모드에서 수신 누락 방지 권장',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: _isMonitorServiceEnabled,
+                  onChanged: _isUpdatingService
+                      ? null
+                      : (value) => unawaited(_setMonitorServiceEnabled(value)),
+                ),
+              ],
+            ),
+            if (!_isBatteryOptimizationIgnored) ...[
+              const Divider(height: 14),
+              Row(
+                children: [
+                  Icon(
+                    Icons.battery_alert_outlined,
+                    size: 18,
+                    color: scheme.error,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '배터리 최적화가 켜져 있으면 백그라운드 전달이 누락될 수 있습니다.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.error,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: () => unawaited(_requestIgnoreBatteryOptimizations()),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: const Text('제외 설정'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _addFilter() async {
@@ -359,8 +618,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       senderConditions: _asStringList(map['senderConditions']),
       messageConditions: _asStringList(map['messageConditions']),
       destinations: _asStringList(map['destinations']),
-      keepHistory: true,
-      notifyResult: true,
+      keepHistory: _asBool(map['keepHistory'], fallback: true),
+      notifyResult: _asBool(map['notifyResult'], fallback: true),
       enabled: _asBool(map['enabled'], fallback: true),
     );
   }
@@ -422,6 +681,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       'senderConditions': List<String>.from(filter.senderConditions),
       'messageConditions': List<String>.from(filter.messageConditions),
       'destinations': List<String>.from(filter.destinations),
+      'keepHistory': filter.keepHistory,
+      'notifyResult': filter.notifyResult,
     };
   }
 
@@ -573,15 +834,34 @@ class _SmsListenerPageState extends State<SmsListenerPage>
     return status.toString();
   }
 
+  Future<void> _openHistoryPage() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => const ForwardingHistoryPage(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return Scaffold(
+      appBar: AppBar(
+        title: const Text('TextFlow'),
+        actions: [
+          IconButton(
+            tooltip: '전송 기록',
+            onPressed: () => unawaited(_openHistoryPage()),
+            icon: const Icon(Icons.history),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Column(
           children: [
             const SizedBox(height: 8),
+            if (_reliabilityLoaded) _buildReliabilityCard(context),
             Expanded(
               child: _filters.isEmpty
                   ? _buildEmptyState(context)

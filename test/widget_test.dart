@@ -18,5 +18,17 @@ void main() {
     expect(find.text('아직 생성된 필터가 없습니다.'), findsOneWidget);
     expect(find.text('필터 추가'), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(find.byIcon(Icons.history), findsOneWidget);
+  });
+
+  testWidgets('history icon navigates to forwarding history page', (WidgetTester tester) async {
+    await tester.pumpWidget(const TextFlowApp());
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.history));
+    await tester.pumpAndSettle();
+
+    expect(find.text('전송 기록'), findsOneWidget);
+    expect(find.text('아직 저장된 전송 기록이 없습니다.'), findsOneWidget);
   });
 }

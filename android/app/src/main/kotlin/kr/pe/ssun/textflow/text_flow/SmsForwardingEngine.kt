@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 private const val filterStoreName = "textflow_filter_store"
 private const val keyFiltersJson = "filters_json"
@@ -20,6 +21,17 @@ data class ForwardingFilterConfig(
 	val senderConditions: List<String>,
 	val messageConditions: List<String>,
 	val destinations: List<String>,
+	val keepHistory: Boolean = true,
+	val notifyResult: Boolean = true,
+)
+
+data class ForwardingMetadata(
+	val recordId: String,
+	val filterTitle: String,
+	val messageType: String,
+	val sender: String,
+	val keepHistory: Boolean,
+	val notifyResult: Boolean,
 )
 
 object FilterConfigStorage {
@@ -41,6 +53,8 @@ object FilterConfigStorage {
 				put("senderConditions", JSONArray((raw["senderConditions"] as? List<*>) ?: emptyList<Any?>()))
 				put("messageConditions", JSONArray((raw["messageConditions"] as? List<*>) ?: emptyList<Any?>()))
 				put("destinations", JSONArray((raw["destinations"] as? List<*>) ?: emptyList<Any?>()))
+				put("keepHistory", raw["keepHistory"] as? Boolean ?: true)
+				put("notifyResult", raw["notifyResult"] as? Boolean ?: true)
 			}
 
 			jsonArray.put(json)
@@ -74,11 +88,65 @@ object FilterConfigStorage {
 					senderConditions = item.optStringList("senderConditions"),
 					messageConditions = item.optStringList("messageConditions"),
 					destinations = item.optStringList("destinations"),
+					keepHistory = item.optBoolean("keepHistory", true),
+					notifyResult = item.optBoolean("notifyResult", true),
 				)
 			)
 		}
 
 		return filters
+	}
+}
+
+/**
+ * 자기 번호를 포워딩 대상으로 잘못 설정했을 때 발생하는 무한 재전달 루프를 차단합니다.
+ * 최근 15초 내에 앱이 전송한 (정규화 대상번호, 본문)과 동일한 발신자/본문 조합이 되돌아오면
+ * 자기 발신 루프로 간주해 전달을 건너뜁니다.
+ */
+private object ForwardingLoopGuard {
+	private const val LOOP_WINDOW_MS = 15_000L
+	private val lock = Any()
+	private val recentDispatches = mutableListOf<DispatchedFingerprint>()
+
+	private data class DispatchedFingerprint(
+		val normalizedDestination: String,
+		val normalizedBody: String,
+		val dispatchedAtMs: Long,
+	)
+
+	fun recordOutgoing(normalizedDestination: String, body: String) {
+		val now = System.currentTimeMillis()
+		val cleanBody = body.trim()
+		synchronized(lock) {
+			pruneExpiredLocked(now)
+			recentDispatches.add(
+				DispatchedFingerprint(
+					normalizedDestination = normalizedDestination,
+					normalizedBody = cleanBody,
+					dispatchedAtMs = now,
+				)
+			)
+		}
+	}
+
+	fun isLikelySelfLoop(normalizedSender: String, body: String): Boolean {
+		if (normalizedSender.isBlank()) {
+			return false
+		}
+		val now = System.currentTimeMillis()
+		val cleanBody = body.trim()
+		synchronized(lock) {
+			pruneExpiredLocked(now)
+			return recentDispatches.any { entry ->
+				entry.normalizedDestination == normalizedSender &&
+					entry.normalizedBody == cleanBody
+			}
+		}
+	}
+
+	private fun pruneExpiredLocked(nowMs: Long) {
+		val cutoff = nowMs - LOOP_WINDOW_MS
+		recentDispatches.removeAll { it.dispatchedAtMs < cutoff }
 	}
 }
 
@@ -88,33 +156,73 @@ object SmsForwardingEngine {
 		val address = (event["address"] as? String).orEmpty()
 		val body = (event["body"] as? String).orEmpty()
 
-		val filters = FilterConfigStorage.loadFilters(context)
-		if (filters.isEmpty()) {
+		val normalizedSender = normalizeAddressForMatch(address, keepWildcard = false)
+		if (ForwardingLoopGuard.isLikelySelfLoop(normalizedSender, body)) {
+			Log.w(
+				forwardingTag,
+				"자기 번호 무한 포워딩 루프 감지 → 전달 건너뜀 ($messageType from $address)",
+			)
 			return
 		}
 
-		filters
+		val filters = FilterConfigStorage.loadFilters(context)
+		if (filters.isEmpty()) {
+			Log.d(forwardingTag, "Skip forwarding ($messageType from $address): no filters configured")
+			return
+		}
+
+		val matchedFilters = filters
 			.asSequence()
 			.filter { it.enabled }
 			.filter { matchesType(it, messageType) }
 			.filter { matchesConditions(it, address, body) }
-			.forEach { filter ->
-				val phoneDestinations = filter.destinations
-					.asSequence()
-					.map { normalizePhone(it) }
-					.filter { it.isNotEmpty() }
-					.distinct()
-					.toList()
+			.toList()
 
-				if (phoneDestinations.isEmpty()) {
-					return@forEach
-				}
+		if (matchedFilters.isEmpty()) {
+			Log.d(forwardingTag, "No filter matched ($messageType from $address, bodyLen=${body.length})")
+			return
+		}
 
-				val forwardedText = buildForwardedMessage(filter.title, messageType, address, body)
-				phoneDestinations.forEach { destination ->
-					sendSms(context, destination, forwardedText)
+		// 여러 필터가 동시에 매칭되어도 동일 수신 번호로 중복 발송되지 않도록 dedupe합니다.
+		val sentPairs = mutableSetOf<Pair<String, String>>()
+
+		matchedFilters.forEach { filter ->
+			val phoneDestinations = filter.destinations
+				.asSequence()
+				.map { normalizePhone(it) }
+				.filter { it.isNotEmpty() }
+				.distinct()
+				.toList()
+
+			if (phoneDestinations.isEmpty()) {
+				Log.w(forwardingTag, "Filter '${filter.title}' matched but has no valid phone destinations")
+				return@forEach
+			}
+
+			val forwardedText = buildForwardedMessage(filter.title, messageType, address, body)
+			phoneDestinations.forEach { destination ->
+				val pair = destination to forwardedText
+				if (sentPairs.add(pair)) {
+					val metadata = ForwardingMetadata(
+						recordId = UUID.randomUUID().toString(),
+						filterTitle = filter.title,
+						messageType = messageType,
+						sender = address.ifBlank { "알 수 없음" },
+						keepHistory = filter.keepHistory,
+						notifyResult = filter.notifyResult,
+					)
+					val normalizedDestination = normalizeAddressForMatch(destination, keepWildcard = false)
+					if (normalizedDestination.isNotBlank()) {
+						ForwardingLoopGuard.recordOutgoing(normalizedDestination, forwardedText)
+					}
+					Log.i(
+						forwardingTag,
+						"Forwarding $messageType via filter '${filter.title}' -> $destination (len=${forwardedText.length}, recordId=${metadata.recordId})",
+					)
+					sendSms(context, destination, forwardedText, metadata)
 				}
-				}
+			}
+		}
 	}
 
 	private fun matchesType(filter: ForwardingFilterConfig, messageType: String): Boolean {
@@ -153,7 +261,7 @@ object SmsForwardingEngine {
 		}
 
 		val regexPattern = Regex.escape(normalizedCondition).replace("\\*", ".*")
-		return Regex(regexPattern).containsMatchIn(normalizedTarget)
+		return Regex(regexPattern, RegexOption.DOT_MATCHES_ALL).containsMatchIn(normalizedTarget)
 	}
 
 	private fun matchesCondition(
@@ -173,31 +281,42 @@ object SmsForwardingEngine {
 		}
 
 		val regexPattern = Regex.escape(normalizedCondition).replace("\\*", ".*")
-		return Regex(regexPattern).containsMatchIn(normalizedTarget)
+		return Regex(regexPattern, RegexOption.DOT_MATCHES_ALL).containsMatchIn(normalizedTarget)
 	}
 
 	private fun normalizePhone(rawDestination: String): String {
-		val compact = rawDestination.trim().replace(" ", "").replace("-", "")
-		if (compact.length < 7) {
+		val trimmed = rawDestination.trim()
+		if (trimmed.isEmpty()) {
 			return ""
 		}
 
-		return if (compact.matches(Regex("^\\+?[0-9]{7,15}$"))) compact else ""
+		val hasLeadingPlus = trimmed.startsWith("+")
+		val digitsOnly = trimmed.filter { it.isDigit() }
+		if (digitsOnly.length !in 7..15) {
+			return ""
+		}
+
+		return if (hasLeadingPlus) "+$digitsOnly" else digitsOnly
 	}
 
 	private fun buildForwardedMessage(title: String, messageType: String, from: String, body: String): String {
 		return body.ifBlank { "(본문 없음)" }
 	}
 
-	private fun sendSms(context: Context, destination: String, body: String) {
+	private fun sendSms(
+		context: Context,
+		destination: String,
+		body: String,
+		metadata: ForwardingMetadata,
+	) {
 		runCatching {
-			MmsSender.send(context, destination, body)
+			MmsSender.send(context, destination, body, metadata)
 		}.onFailure { error ->
 			Log.e(forwardingTag, "Failed to forward message to $destination", error)
 		}
 	}
 
-	private fun normalizeAddressForMatch(raw: String, keepWildcard: Boolean): String {
+	internal fun normalizeAddressForMatch(raw: String, keepWildcard: Boolean): String {
 		val trimmed = raw.trim()
 		if (trimmed.isEmpty()) {
 			return ""
@@ -211,6 +330,14 @@ object SmsForwardingEngine {
 			}
 		}
 
+		// 영문/알파뉴메릭 발신자(예: Google, Apple)처럼 숫자가 없는 경우 원문을 대소문자 무시 형태로 유지합니다.
+		if (filtered.none { it.isDigit() }) {
+			return trimmed.lowercase()
+		}
+
+		if (filtered.startsWith("820") && filtered.length >= 10) {
+			return filtered.drop(2)
+		}
 		if (filtered.startsWith("82") && filtered.length >= 9) {
 			return "0${filtered.drop(2)}"
 		}
