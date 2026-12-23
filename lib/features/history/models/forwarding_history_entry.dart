@@ -48,6 +48,8 @@ class ForwardingHistoryEntry {
     return switch (transport) {
       'mms' => 'MMS',
       'multipart_sms_fallback' => 'SMS 폴백',
+      'telegram' => '텔레그램',
+      'webhook' => 'Webhook',
       _ => 'SMS',
     };
   }

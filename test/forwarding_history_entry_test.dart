@@ -49,5 +49,36 @@ void main() {
       expect(entry.statusLabel, 'SMS 폴백 완료');
       expect(entry.transportLabel, 'SMS 폴백');
     });
+
+    test('parses telegram and webhook transport labels', () {
+      final telegramEntry = ForwardingHistoryEntry.fromMap({
+        'id': 'rec-3',
+        'timestamp': 1700000010000,
+        'filterTitle': '텔레그램 알림',
+        'messageType': 'sms',
+        'sender': '15881688',
+        'destination': 'Telegram (123456789)',
+        'bodyPreview': '결제 완료',
+        'transport': 'telegram',
+        'status': 'sent',
+      });
+      final webhookEntry = ForwardingHistoryEntry.fromMap({
+        'id': 'rec-4',
+        'timestamp': 1700000020000,
+        'filterTitle': '슬랙 웹훅',
+        'messageType': 'mms',
+        'sender': '0212345678',
+        'destination': 'hooks.slack.com',
+        'bodyPreview': '안내 메시지',
+        'transport': 'webhook',
+        'status': 'failed',
+        'errorDetail': 'HTTP 404',
+      });
+
+      expect(telegramEntry.transportLabel, '텔레그램');
+      expect(telegramEntry.isSuccess, isTrue);
+      expect(webhookEntry.transportLabel, 'Webhook');
+      expect(webhookEntry.isFailure, isTrue);
+    });
   });
 }

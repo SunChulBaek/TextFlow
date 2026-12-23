@@ -52,6 +52,8 @@ object ForwardingResultNotifier {
         val transportLabel = when (transport) {
             ForwardingHistoryStorage.TRANSPORT_MMS -> "MMS"
             ForwardingHistoryStorage.TRANSPORT_MULTIPART_SMS_FALLBACK -> "SMS 폴백"
+            ForwardingHistoryStorage.TRANSPORT_TELEGRAM -> "텔레그램"
+            ForwardingHistoryStorage.TRANSPORT_WEBHOOK -> "Webhook"
             else -> "SMS"
         }
 

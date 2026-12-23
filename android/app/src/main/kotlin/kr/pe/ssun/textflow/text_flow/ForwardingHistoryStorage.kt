@@ -75,6 +75,8 @@ object ForwardingHistoryStorage {
     const val TRANSPORT_SMS = "sms"
     const val TRANSPORT_MMS = "mms"
     const val TRANSPORT_MULTIPART_SMS_FALLBACK = "multipart_sms_fallback"
+    const val TRANSPORT_TELEGRAM = "telegram"
+    const val TRANSPORT_WEBHOOK = "webhook"
 
     private const val PREFS_NAME = "textflow_forwarding_history_store"
     private const val KEY_HISTORY_JSON = "history_json"

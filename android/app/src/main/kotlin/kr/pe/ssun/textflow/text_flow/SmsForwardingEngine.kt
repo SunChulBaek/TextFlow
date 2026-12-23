@@ -155,6 +155,12 @@ object SmsForwardingEngine {
 		val messageType = (event["messageType"] as? String)?.lowercase() ?: "sms"
 		val address = (event["address"] as? String).orEmpty()
 		val body = (event["body"] as? String).orEmpty()
+		val receivedAt = when (val raw = event["receivedAt"]) {
+			is Long -> raw
+			is Number -> raw.toLong()
+			is String -> raw.toLongOrNull() ?: System.currentTimeMillis()
+			else -> System.currentTimeMillis()
+		}
 
 		val normalizedSender = normalizeAddressForMatch(address, keepWildcard = false)
 		if (ForwardingLoopGuard.isLikelySelfLoop(normalizedSender, body)) {
@@ -183,19 +189,27 @@ object SmsForwardingEngine {
 			return
 		}
 
-		// 여러 필터가 동시에 매칭되어도 동일 수신 번호로 중복 발송되지 않도록 dedupe합니다.
+		// 여러 필터가 동시에 매칭되어도 동일 수신 대상(번호/URL)으로 중복 발송되지 않도록 dedupe합니다.
 		val sentPairs = mutableSetOf<Pair<String, String>>()
 
 		matchedFilters.forEach { filter ->
+			val urlDestinations = filter.destinations
+				.asSequence()
+				.map { it.trim() }
+				.filter { WebhookSender.isHttpUrl(it) }
+				.distinct()
+				.toList()
+
 			val phoneDestinations = filter.destinations
 				.asSequence()
+				.filterNot { WebhookSender.isHttpUrl(it) }
 				.map { normalizePhone(it) }
 				.filter { it.isNotEmpty() }
 				.distinct()
 				.toList()
 
-			if (phoneDestinations.isEmpty()) {
-				Log.w(forwardingTag, "Filter '${filter.title}' matched but has no valid phone destinations")
+			if (phoneDestinations.isEmpty() && urlDestinations.isEmpty()) {
+				Log.w(forwardingTag, "Filter '${filter.title}' matched but has no valid phone or URL destinations")
 				return@forEach
 			}
 
@@ -220,6 +234,25 @@ object SmsForwardingEngine {
 						"Forwarding $messageType via filter '${filter.title}' -> $destination (len=${forwardedText.length}, recordId=${metadata.recordId})",
 					)
 					sendSms(context, destination, forwardedText, metadata)
+				}
+			}
+
+			urlDestinations.forEach { destinationUrl ->
+				val pair = destinationUrl to forwardedText
+				if (sentPairs.add(pair)) {
+					val metadata = ForwardingMetadata(
+						recordId = UUID.randomUUID().toString(),
+						filterTitle = filter.title,
+						messageType = messageType,
+						sender = address.ifBlank { "알 수 없음" },
+						keepHistory = filter.keepHistory,
+						notifyResult = filter.notifyResult,
+					)
+					Log.i(
+						forwardingTag,
+						"Forwarding $messageType via filter '${filter.title}' -> ${WebhookSender.displayDestination(destinationUrl)} (len=${forwardedText.length}, recordId=${metadata.recordId})",
+					)
+					WebhookSender.send(context, destinationUrl, forwardedText, receivedAt, metadata)
 				}
 			}
 		}

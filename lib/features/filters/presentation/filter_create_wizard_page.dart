@@ -274,7 +274,7 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
       children: [
         const Text('어디로 전달할까요?', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
-        const Text('이 폰으로부터 메시지를 받을 전화번호, 이메일, URL 등을 입력해 주세요.'),
+        const Text('전화번호 또는 Webhook/텔레그램 URL을 입력해 주세요.\n텔레그램: https://api.telegram.org/bot<토큰>/sendMessage?chat_id=<ID>'),
         const SizedBox(height: 16),
         Wrap(
           spacing: 8,
@@ -290,7 +290,11 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
         ),
         const SizedBox(height: 10),
         OutlinedButton.icon(
-          onPressed: () => _addItemTo(_destinations, '포워딩 대상 추가', '전화번호, 이메일, URL'),
+          onPressed: () => _addItemTo(
+            _destinations,
+            '포워딩 대상 추가',
+            '전화번호 또는 https://api.telegram.org/bot.../sendMessage?chat_id=...',
+          ),
           icon: const Icon(Icons.add),
           label: const Text('추가'),
         ),
