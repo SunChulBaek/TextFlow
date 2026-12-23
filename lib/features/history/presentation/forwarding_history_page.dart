@@ -151,8 +151,8 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
     final scheme = Theme.of(context).colorScheme;
     final (Color bg, Color fg, IconData icon) = switch (entry.status) {
       ForwardingStatus.sent => (
-          scheme.primaryContainer,
-          scheme.onPrimaryContainer,
+          const Color(0xFF10B981).withValues(alpha: 0.14),
+          const Color(0xFF059669),
           Icons.check_circle_outline,
         ),
       ForwardingStatus.fallbackSent => (
@@ -181,13 +181,13 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: fg),
+          Icon(icon, size: 13, color: fg),
           const SizedBox(width: 4),
           Text(
             entry.statusLabel,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: fg,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                 ),
           ),
         ],
@@ -204,7 +204,9 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
         color: scheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: entry.isFailure ? scheme.error : scheme.outlineVariant,
+          color: entry.isFailure
+              ? scheme.error.withValues(alpha: 0.7)
+              : scheme.outlineVariant,
         ),
       ),
       padding: const EdgeInsets.all(14),
@@ -219,7 +221,7 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
                 child: Text(
                   entry.filterTitle,
                   style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w800,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -237,15 +239,24 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
             '${entry.sender} → ${entry.destination} · 수신 ${entry.messageType.toUpperCase()} / 발송 ${entry.transportLabel}',
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w500,
             ),
           ),
           if (entry.bodyPreview.isNotEmpty) ...[
             const SizedBox(height: 8),
-            Text(
-              entry.bodyPreview,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium,
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                entry.bodyPreview,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
+              ),
             ),
           ],
           if (entry.errorDetail != null) ...[
@@ -267,11 +278,51 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
                   color: entry.isFailure
                       ? scheme.onErrorContainer
                       : scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: scheme.surfaceContainerHighest,
+              ),
+              child: Icon(
+                Icons.receipt_long_outlined,
+                size: 34,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              _entries.isEmpty
+                  ? '아직 저장된 전송 기록이 없습니다.'
+                  : '선택한 조건에 해당하는 기록이 없습니다.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -288,13 +339,13 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
           IconButton(
             tooltip: '새로고침',
             onPressed: () => unawaited(_loadHistory()),
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
           ),
           if (_entries.isNotEmpty)
             IconButton(
               tooltip: '기록 비우기',
               onPressed: () => unawaited(_clearHistory()),
-              icon: const Icon(Icons.delete_outline),
+              icon: const Icon(Icons.delete_outline_rounded),
             ),
         ],
       ),
@@ -302,32 +353,35 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: SegmentedButton<_HistoryFilter>(
-                segments: [
-                  ButtonSegment<_HistoryFilter>(
-                    value: _HistoryFilter.all,
-                    label: Text('전체 (${_entries.length})'),
-                  ),
-                  ButtonSegment<_HistoryFilter>(
-                    value: _HistoryFilter.success,
-                    label: Text(
-                      '성공 (${_entries.where((e) => e.isSuccess).length})',
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<_HistoryFilter>(
+                  segments: [
+                    ButtonSegment<_HistoryFilter>(
+                      value: _HistoryFilter.all,
+                      label: Text('전체 (${_entries.length})'),
                     ),
-                  ),
-                  ButtonSegment<_HistoryFilter>(
-                    value: _HistoryFilter.failed,
-                    label: Text(
-                      '실패 (${_entries.where((e) => e.isFailure).length})',
+                    ButtonSegment<_HistoryFilter>(
+                      value: _HistoryFilter.success,
+                      label: Text(
+                        '성공 (${_entries.where((e) => e.isSuccess).length})',
+                      ),
                     ),
-                  ),
-                ],
-                selected: {_filter},
-                onSelectionChanged: (selected) {
-                  setState(() {
-                    _filter = selected.first;
-                  });
-                },
+                    ButtonSegment<_HistoryFilter>(
+                      value: _HistoryFilter.failed,
+                      label: Text(
+                        '실패 (${_entries.where((e) => e.isFailure).length})',
+                      ),
+                    ),
+                  ],
+                  selected: {_filter},
+                  onSelectionChanged: (selected) {
+                    setState(() {
+                      _filter = selected.first;
+                    });
+                  },
+                ),
               ),
             ),
             if (_errorMessage != null)
@@ -344,20 +398,7 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
                   : visible.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24),
-                            child: Text(
-                              _entries.isEmpty
-                                  ? '아직 저장된 전송 기록이 없습니다.'
-                                  : '선택한 조건에 해당하는 기록이 없습니다.',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        )
+                      ? _buildEmptyState(context)
                       : RefreshIndicator(
                           onRefresh: _loadHistory,
                           child: ListView.separated(

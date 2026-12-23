@@ -189,6 +189,7 @@ object MmsSender {
                 errorDetail = reason,
             )
         }
+        ForwardingRunTracker.markTargetFinished(metadata?.runId, success = false)
     }
 
     private fun sendAsMms(
@@ -337,6 +338,7 @@ object MmsSender {
             return
         }
         intent.putExtra(MessageSentReceiver.EXTRA_RECORD_ID, metadata.recordId)
+        intent.putExtra(MessageSentReceiver.EXTRA_RUN_ID, metadata.runId)
         intent.putExtra(MessageSentReceiver.EXTRA_FILTER_TITLE, metadata.filterTitle)
         intent.putExtra(MessageSentReceiver.EXTRA_MESSAGE_TYPE, metadata.messageType)
         intent.putExtra(MessageSentReceiver.EXTRA_SENDER, metadata.sender)

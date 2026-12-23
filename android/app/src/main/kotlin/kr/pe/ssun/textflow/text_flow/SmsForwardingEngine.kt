@@ -11,6 +11,7 @@ private const val keyFiltersJson = "filters_json"
 private const val forwardingTag = "TextFlowForwarding"
 
 data class ForwardingFilterConfig(
+	val id: Int = 0,
 	val title: String,
 	val enabled: Boolean,
 	val allowSms: Boolean,
@@ -27,6 +28,7 @@ data class ForwardingFilterConfig(
 
 data class ForwardingMetadata(
 	val recordId: String,
+	val runId: String = "",
 	val filterTitle: String,
 	val messageType: String,
 	val sender: String,
@@ -43,6 +45,12 @@ object FilterConfigStorage {
 			}
 
 			val json = JSONObject().apply {
+				val rawId = when (val value = raw["id"]) {
+					is Int -> value
+					is Number -> value.toInt()
+					else -> 0
+				}
+				put("id", rawId)
 				put("title", raw["title"] as? String ?: "")
 				put("enabled", raw["enabled"] as? Boolean ?: true)
 				put("allowSms", raw["allowSms"] as? Boolean ?: true)
@@ -78,6 +86,7 @@ object FilterConfigStorage {
 			val item = jsonArray.optJSONObject(index) ?: continue
 			filters.add(
 				ForwardingFilterConfig(
+					id = item.optInt("id", index + 1),
 					title = item.optString("title", ""),
 					enabled = item.optBoolean("enabled", true),
 					allowSms = item.optBoolean("allowSms", true),
@@ -214,46 +223,55 @@ object SmsForwardingEngine {
 			}
 
 			val forwardedText = buildForwardedMessage(filter.title, messageType, address, body)
-			phoneDestinations.forEach { destination ->
-				val pair = destination to forwardedText
-				if (sentPairs.add(pair)) {
-					val metadata = ForwardingMetadata(
-						recordId = UUID.randomUUID().toString(),
-						filterTitle = filter.title,
-						messageType = messageType,
-						sender = address.ifBlank { "알 수 없음" },
-						keepHistory = filter.keepHistory,
-						notifyResult = filter.notifyResult,
-					)
-					val normalizedDestination = normalizeAddressForMatch(destination, keepWildcard = false)
-					if (normalizedDestination.isNotBlank()) {
-						ForwardingLoopGuard.recordOutgoing(normalizedDestination, forwardedText)
-					}
-					Log.i(
-						forwardingTag,
-						"Forwarding $messageType via filter '${filter.title}' -> $destination (len=${forwardedText.length}, recordId=${metadata.recordId})",
-					)
-					sendSms(context, destination, forwardedText, metadata)
-				}
+			val targetPhones = phoneDestinations.filter { sentPairs.add(it to forwardedText) }
+			val targetUrls = urlDestinations.filter { sentPairs.add(it to forwardedText) }
+			val totalTargets = targetPhones.size + targetUrls.size
+			if (totalTargets == 0) {
+				return@forEach
 			}
 
-			urlDestinations.forEach { destinationUrl ->
-				val pair = destinationUrl to forwardedText
-				if (sentPairs.add(pair)) {
-					val metadata = ForwardingMetadata(
-						recordId = UUID.randomUUID().toString(),
-						filterTitle = filter.title,
-						messageType = messageType,
-						sender = address.ifBlank { "알 수 없음" },
-						keepHistory = filter.keepHistory,
-						notifyResult = filter.notifyResult,
-					)
-					Log.i(
-						forwardingTag,
-						"Forwarding $messageType via filter '${filter.title}' -> ${WebhookSender.displayDestination(destinationUrl)} (len=${forwardedText.length}, recordId=${metadata.recordId})",
-					)
-					WebhookSender.send(context, destinationUrl, forwardedText, receivedAt, metadata)
+			val runId = ForwardingRunTracker.startRun(
+				filterId = filter.id,
+				filterTitle = filter.title,
+				totalTargets = totalTargets,
+			)
+
+			targetPhones.forEach { destination ->
+				val metadata = ForwardingMetadata(
+					recordId = UUID.randomUUID().toString(),
+					runId = runId,
+					filterTitle = filter.title,
+					messageType = messageType,
+					sender = address.ifBlank { "알 수 없음" },
+					keepHistory = filter.keepHistory,
+					notifyResult = filter.notifyResult,
+				)
+				val normalizedDestination = normalizeAddressForMatch(destination, keepWildcard = false)
+				if (normalizedDestination.isNotBlank()) {
+					ForwardingLoopGuard.recordOutgoing(normalizedDestination, forwardedText)
 				}
+				Log.i(
+					forwardingTag,
+					"Forwarding $messageType via filter '${filter.title}' -> $destination (len=${forwardedText.length}, recordId=${metadata.recordId})",
+				)
+				sendSms(context, destination, forwardedText, metadata)
+			}
+
+			targetUrls.forEach { destinationUrl ->
+				val metadata = ForwardingMetadata(
+					recordId = UUID.randomUUID().toString(),
+					runId = runId,
+					filterTitle = filter.title,
+					messageType = messageType,
+					sender = address.ifBlank { "알 수 없음" },
+					keepHistory = filter.keepHistory,
+					notifyResult = filter.notifyResult,
+				)
+				Log.i(
+					forwardingTag,
+					"Forwarding $messageType via filter '${filter.title}' -> ${WebhookSender.displayDestination(destinationUrl)} (len=${forwardedText.length}, recordId=${metadata.recordId})",
+				)
+				WebhookSender.send(context, destinationUrl, forwardedText, receivedAt, metadata)
 			}
 		}
 	}

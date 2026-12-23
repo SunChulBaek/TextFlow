@@ -16,6 +16,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
 
 private const val smsEventsChannel = "textflow/sms_events"
+private const val forwardingProgressChannel = "textflow/forwarding_progress"
 private const val smsStoreChannel = "textflow/sms_store"
 private const val filterConfigChannel = "textflow/filter_config"
 private const val systemControlChannel = "textflow/system_control"
@@ -117,6 +118,19 @@ class MainActivity : FlutterActivity() {
 
 					override fun onCancel(arguments: Any?) {
 						SmsEventBridge.attachSink(null)
+					}
+				}
+			)
+
+		EventChannel(flutterEngine.dartExecutor.binaryMessenger, forwardingProgressChannel)
+			.setStreamHandler(
+				object : EventChannel.StreamHandler {
+					override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+						ForwardingProgressBridge.attachSink(events)
+					}
+
+					override fun onCancel(arguments: Any?) {
+						ForwardingProgressBridge.attachSink(null)
 					}
 				}
 			)
@@ -244,6 +258,7 @@ class MainActivity : FlutterActivity() {
 
 private fun ForwardingFilterConfig.toChannelMap(): Map<String, Any?> {
 	return mapOf(
+		"id" to id,
 		"title" to title,
 		"enabled" to enabled,
 		"allowSms" to allowSms,

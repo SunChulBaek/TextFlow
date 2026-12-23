@@ -123,6 +123,7 @@ object WebhookSender {
                             transport = transport,
                         )
                     }
+                    ForwardingRunTracker.markTargetFinished(metadata?.runId, success = true)
                 } else {
                     val reason = result.errorDetail ?: "알 수 없는 HTTP 오류"
                     Log.e(webhookTag, "URL 전달 실패 ($safeDestination): $reason")
@@ -146,6 +147,7 @@ object WebhookSender {
                             errorDetail = reason,
                         )
                     }
+                    ForwardingRunTracker.markTargetFinished(metadata?.runId, success = false)
                 }
             } catch (error: Throwable) {
                 val reason = "전송 예외: ${error.message ?: error.javaClass.simpleName}"
@@ -170,6 +172,7 @@ object WebhookSender {
                         errorDetail = reason,
                     )
                 }
+                ForwardingRunTracker.markTargetFinished(metadata?.runId, success = false)
             } finally {
                 runCatching {
                     if (wakeLock?.isHeld == true) {

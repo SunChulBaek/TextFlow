@@ -66,6 +66,7 @@ class MessageSentReceiver : BroadcastReceiver() {
                             transport = ForwardingHistoryStorage.TRANSPORT_MMS,
                         )
                     }
+                    ForwardingRunTracker.markTargetFinished(metadata?.runId, success = true)
                     return@execute
                 }
 
@@ -110,6 +111,7 @@ class MessageSentReceiver : BroadcastReceiver() {
                             errorDetail = detail,
                         )
                     }
+                    ForwardingRunTracker.markTargetFinished(metadata?.runId, success = false)
                 }
             } catch (error: Throwable) {
                 Log.e(sentReceiverTag, "MMS 발송 결과 처리 중 오류 ($destination)", error)
@@ -166,6 +168,9 @@ class MessageSentReceiver : BroadcastReceiver() {
                                 transport = transport,
                             )
                         }
+                        if (metadata != null && markProgressCompletedOnce(metadata.recordId)) {
+                            ForwardingRunTracker.markTargetFinished(metadata.runId, success = !hadPartFailure)
+                        }
                     }
                     return@execute
                 }
@@ -202,6 +207,9 @@ class MessageSentReceiver : BroadcastReceiver() {
                         errorDetail = detail,
                     )
                 }
+                if (metadata != null && partIndex >= partCount - 1 && markProgressCompletedOnce(metadata.recordId)) {
+                    ForwardingRunTracker.markTargetFinished(metadata.runId, success = false)
+                }
             } catch (error: Throwable) {
                 Log.e(sentReceiverTag, "$label 발송 결과 처리 중 오류 ($destination)", error)
             } finally {
@@ -214,12 +222,22 @@ class MessageSentReceiver : BroadcastReceiver() {
         val recordId = intent.getStringExtra(EXTRA_RECORD_ID) ?: return null
         return ForwardingMetadata(
             recordId = recordId,
+            runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty(),
             filterTitle = intent.getStringExtra(EXTRA_FILTER_TITLE).orEmpty(),
             messageType = intent.getStringExtra(EXTRA_MESSAGE_TYPE) ?: "sms",
             sender = intent.getStringExtra(EXTRA_SENDER) ?: "알 수 없음",
             keepHistory = intent.getBooleanExtra(EXTRA_KEEP_HISTORY, true),
             notifyResult = intent.getBooleanExtra(EXTRA_NOTIFY_RESULT, true),
         )
+    }
+
+    private fun markProgressCompletedOnce(recordId: String): Boolean {
+        synchronized(completedProgressRecordIds) {
+            if (completedProgressRecordIds.size > 100) {
+                completedProgressRecordIds.clear()
+            }
+            return completedProgressRecordIds.add(recordId)
+        }
     }
 
     private fun recordFailedOnce(recordId: String): Boolean {
@@ -287,6 +305,7 @@ class MessageSentReceiver : BroadcastReceiver() {
         const val EXTRA_PART_COUNT = "extra_part_count"
 
         const val EXTRA_RECORD_ID = "extra_record_id"
+        const val EXTRA_RUN_ID = "extra_run_id"
         const val EXTRA_FILTER_TITLE = "extra_filter_title"
         const val EXTRA_MESSAGE_TYPE = "extra_message_type"
         const val EXTRA_SENDER = "extra_sender"
@@ -294,6 +313,7 @@ class MessageSentReceiver : BroadcastReceiver() {
         const val EXTRA_NOTIFY_RESULT = "extra_notify_result"
 
         private val failedRecordIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+        private val completedProgressRecordIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
         private val executor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "TextFlowSentWorker")
         }
