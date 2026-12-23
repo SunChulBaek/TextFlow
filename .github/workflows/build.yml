@@ -28,6 +28,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
       - uses: SunChulBaek/build_flutter@v1
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
