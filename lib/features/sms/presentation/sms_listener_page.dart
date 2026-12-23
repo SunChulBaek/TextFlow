@@ -301,8 +301,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
     });
 
     final holdDuration = finalPhase == FilterActivityPhase.failed
-        ? const Duration(milliseconds: 1600)
-        : const Duration(milliseconds: 1100);
+        ? const Duration(milliseconds: 2100)
+        : const Duration(milliseconds: 1700);
     _activityTimers[filterId] = Timer(holdDuration, () {
       if (!mounted) {
         return;
