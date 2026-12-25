@@ -410,7 +410,7 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
           _buildSectionCard(
             context,
             title: '대상 앱 선택',
-            subtitle: '알림 본문을 포워딩할 앱을 선택하세요. (본문 내용만 전달됩니다)',
+            subtitle: '알림 내용을 포워딩할 앱을 선택하세요. (SMS 전달 시 제목+본문이 함께 전달됩니다)',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

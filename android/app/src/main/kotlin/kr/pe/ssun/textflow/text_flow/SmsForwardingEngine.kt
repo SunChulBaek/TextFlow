@@ -245,9 +245,10 @@ object SmsForwardingEngine {
 				return@forEach
 			}
 
-			val forwardedText = buildForwardedMessage(filter.title, messageType, address, body)
-			val targetPhones = phoneDestinations.filter { sentPairs.add(it to forwardedText) }
-			val targetUrls = urlDestinations.filter { sentPairs.add(it to forwardedText) }
+			val smsForwardedText = buildSmsForwardedMessage(messageType, notifTitle, body)
+			val urlForwardedText = buildUrlForwardedMessage(body)
+			val targetPhones = phoneDestinations.filter { sentPairs.add(it to smsForwardedText) }
+			val targetUrls = urlDestinations.filter { sentPairs.add(it to urlForwardedText) }
 			val totalTargets = targetPhones.size + targetUrls.size
 			if (totalTargets == 0) {
 				return@forEach
@@ -271,13 +272,13 @@ object SmsForwardingEngine {
 				)
 				val normalizedDestination = normalizeAddressForMatch(destination, keepWildcard = false)
 				if (normalizedDestination.isNotBlank()) {
-					ForwardingLoopGuard.recordOutgoing(normalizedDestination, forwardedText)
+					ForwardingLoopGuard.recordOutgoing(normalizedDestination, smsForwardedText)
 				}
 				Log.i(
 					forwardingTag,
-					"Forwarding $messageType via filter '${filter.title}' -> $destination (len=${forwardedText.length}, recordId=${metadata.recordId})",
+					"Forwarding $messageType via filter '${filter.title}' -> $destination (len=${smsForwardedText.length}, recordId=${metadata.recordId})",
 				)
-				sendSms(context, destination, forwardedText, metadata)
+				sendSms(context, destination, smsForwardedText, metadata)
 			}
 
 			targetUrls.forEach { destinationUrl ->
@@ -292,9 +293,9 @@ object SmsForwardingEngine {
 				)
 				Log.i(
 					forwardingTag,
-					"Forwarding $messageType via filter '${filter.title}' -> ${WebhookSender.displayDestination(destinationUrl)} (len=${forwardedText.length}, recordId=${metadata.recordId})",
+					"Forwarding $messageType via filter '${filter.title}' -> ${WebhookSender.displayDestination(destinationUrl)} (len=${urlForwardedText.length}, recordId=${metadata.recordId})",
 				)
-				WebhookSender.send(context, destinationUrl, forwardedText, receivedAt, metadata)
+				WebhookSender.send(context, destinationUrl, urlForwardedText, receivedAt, metadata)
 			}
 		}
 	}
@@ -403,7 +404,25 @@ object SmsForwardingEngine {
 		return if (hasLeadingPlus) "+$digitsOnly" else digitsOnly
 	}
 
-	private fun buildForwardedMessage(title: String, messageType: String, from: String, body: String): String {
+	private fun buildSmsForwardedMessage(
+		messageType: String,
+		notifTitle: String,
+		body: String,
+	): String {
+		val cleanBody = body.trim()
+		if (messageType != "notification") {
+			return cleanBody.ifBlank { "(본문 없음)" }
+		}
+
+		val cleanTitle = notifTitle.trim()
+		return when {
+			cleanTitle.isEmpty() -> cleanBody.ifBlank { "(본문 없음)" }
+			cleanBody.isEmpty() || cleanBody == cleanTitle -> cleanTitle
+			else -> "$cleanTitle\n$cleanBody"
+		}
+	}
+
+	private fun buildUrlForwardedMessage(body: String): String {
 		return body.ifBlank { "(본문 없음)" }
 	}
 
