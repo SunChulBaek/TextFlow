@@ -236,7 +236,7 @@ class _ForwardingHistoryPageState extends State<ForwardingHistoryPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            '${entry.sender} → ${entry.destination} · 수신 ${entry.messageType.toUpperCase()} / 발송 ${entry.transportLabel}',
+            '${entry.sender} → ${entry.destination} · 수신 ${entry.messageTypeLabel} / 발송 ${entry.transportLabel}',
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
               fontWeight: FontWeight.w500,

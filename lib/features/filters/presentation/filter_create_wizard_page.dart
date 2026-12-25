@@ -2,16 +2,19 @@ import 'package:flutter/material.dart';
 
 import '../../../shared/widgets/simple_input_dialog.dart';
 import '../models/filter_models.dart';
+import 'widgets/app_picker_dialog.dart';
 
 class FilterCreateWizardPage extends StatefulWidget {
   const FilterCreateWizardPage({
     super.key,
     required this.nextIndex,
     this.initialDraft,
+    this.installedApps = const [],
   });
 
   final int nextIndex;
   final FilterDraft? initialDraft;
+  final List<InstalledAppInfo> installedApps;
 
   @override
   State<FilterCreateWizardPage> createState() => _FilterCreateWizardPageState();
@@ -25,17 +28,23 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
   int _step = 0;
   bool _allowSms = true;
   bool _allowMms = true;
+  bool _allowNotification = false;
   bool _forwardAll = true;
   bool _ignoreCase = true;
   bool _useWildcard = false;
   bool _enabled = true;
   bool _keepHistory = true;
   bool _notifyResult = true;
+  final List<String> _appPackages = [];
   final List<String> _senderConditions = [];
   final List<String> _messageConditions = [];
   final List<String> _destinations = [];
 
   bool get _isEditMode => widget.initialDraft != null;
+
+  late final Map<String, String> _appNameByPackage = {
+    for (final app in widget.installedApps) app.packageName: app.appName,
+  };
 
   @override
   void initState() {
@@ -48,6 +57,8 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
     if (initial != null) {
       _allowSms = initial.allowSms;
       _allowMms = initial.allowMms;
+      _allowNotification = initial.allowNotification;
+      _appPackages.addAll(initial.appPackages);
       _forwardAll = initial.forwardAll;
       _ignoreCase = initial.ignoreCase;
       _useWildcard = initial.useWildcard;
@@ -72,13 +83,56 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
   }
 
   String _messageTypeLabel() {
+    final parts = <String>[];
     if (_allowSms && _allowMms) {
-      return 'SMS/MMS';
+      parts.add('SMS/MMS');
+    } else if (_allowSms) {
+      parts.add('SMS');
+    } else if (_allowMms) {
+      parts.add('MMS');
     }
-    if (_allowSms) {
-      return 'SMS';
+    if (_allowNotification) {
+      parts.add('앱 알림');
     }
-    return 'MMS';
+    return parts.isEmpty ? '선택 없음' : parts.join(' · ');
+  }
+
+  String _appDisplayName(String packageName) {
+    return _appNameByPackage[packageName] ?? packageName;
+  }
+
+  String _selectedAppsSummary() {
+    if (_appPackages.isEmpty) {
+      return '선택 없음';
+    }
+    final first = _appDisplayName(_appPackages.first);
+    if (_appPackages.length == 1) {
+      return first;
+    }
+    return '$first 외 ${_appPackages.length - 1}개';
+  }
+
+  Future<void> _openAppPicker() async {
+    final selected = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => AppPickerDialog(
+        initialSelectedPackages: _appPackages,
+        preloadedApps: widget.installedApps,
+        onAppsLoaded: (apps) {
+          for (final app in apps) {
+            _appNameByPackage[app.packageName] = app.appName;
+          }
+        },
+      ),
+    );
+    if (selected == null || !mounted) {
+      return;
+    }
+    setState(() {
+      _appPackages
+        ..clear()
+        ..addAll(selected);
+    });
   }
 
   Future<void> _addItemTo(
@@ -111,8 +165,12 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
 
   bool _validateStep() {
     if (_step == 0) {
-      if (!_allowSms && !_allowMms) {
-        _showValidation('SMS 또는 MMS 중 하나 이상 선택해 주세요.');
+      if (!_allowSms && !_allowMms && !_allowNotification) {
+        _showValidation('SMS, MMS 또는 앱 알림 중 하나 이상 선택해 주세요.');
+        return false;
+      }
+      if (_allowNotification && _appPackages.isEmpty) {
+        _showValidation('알림을 감지할 앱을 1개 이상 선택해 주세요.');
         return false;
       }
       if (!_forwardAll &&
@@ -151,6 +209,8 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
           enabled: _enabled,
           allowSms: _allowSms,
           allowMms: _allowMms,
+          allowNotification: _allowNotification,
+          appPackages: List<String>.from(_appPackages),
           forwardAll: _forwardAll,
           ignoreCase: _ignoreCase,
           useWildcard: _useWildcard,
@@ -280,13 +340,40 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
   }
 
   Widget _buildConditionStep(BuildContext context) {
+    final onlyNotification = _allowNotification && !_allowSms && !_allowMms;
+    final senderCardTitle = onlyNotification
+        ? '알림 제목 조건'
+        : _allowNotification
+            ? '발신번호 / 알림 제목 조건'
+            : '전화번호 조건';
+    final senderCardSubtitle = onlyNotification
+        ? '알림 제목(발신자/채팅방 등)에 포함될 문구를 추가하세요.'
+        : _allowNotification
+            ? '발신번호 또는 알림 제목에 포함될 패턴을 추가하세요.'
+            : '발신번호에 포함된 숫자 또는 패턴을 추가하세요.';
+    final senderButtonLabel = onlyNotification
+        ? '제목 조건 추가'
+        : _allowNotification
+            ? '조건 추가'
+            : '발신번호 추가';
+    final senderDialogTitle = onlyNotification
+        ? '알림 제목 조건 추가'
+        : _allowNotification
+            ? '발신번호 / 알림 제목 조건 추가'
+            : '전화번호 조건 추가';
+    final senderDialogHint = onlyNotification
+        ? '예: 홍길동, 카드승인'
+        : _allowNotification
+            ? '예: 1588*, 홍길동'
+            : '예: 1588* 또는 01012345678';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildSectionCard(
           context,
-          title: '수신 메시지 유형',
-          subtitle: '어떤 종류의 수신 문자를 감지할지 선택하세요.',
+          title: '수신 유형',
+          subtitle: '어떤 종류의 문자나 앱 알림을 감지할지 선택하세요.',
           child: Row(
             children: [
               Expanded(
@@ -297,18 +384,67 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
                   showCheckmark: true,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: FilterChip(
                   selected: _allowMms,
                   onSelected: (v) => setState(() => _allowMms = v),
-                  label: const Center(child: Text('MMS / LMS')),
+                  label: const Center(child: Text('MMS')),
+                  showCheckmark: true,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilterChip(
+                  selected: _allowNotification,
+                  onSelected: (v) => setState(() => _allowNotification = v),
+                  label: const Center(child: Text('앱 알림')),
                   showCheckmark: true,
                 ),
               ),
             ],
           ),
         ),
+        if (_allowNotification) ...[
+          const SizedBox(height: 12),
+          _buildSectionCard(
+            context,
+            title: '대상 앱 선택',
+            subtitle: '알림 본문을 포워딩할 앱을 선택하세요. (본문 내용만 전달됩니다)',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_appPackages.isNotEmpty) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _appPackages
+                        .map(
+                          (pkg) => InputChip(
+                            avatar: const Icon(Icons.apps_rounded, size: 16),
+                            label: Text(
+                              _appDisplayName(pkg),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onDeleted: () =>
+                                setState(() => _appPackages.remove(pkg)),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                OutlinedButton.icon(
+                  onPressed: _openAppPicker,
+                  icon: const Icon(Icons.apps_rounded),
+                  label: Text(
+                    _appPackages.isEmpty ? '앱 선택하기' : '앱 추가 / 변경',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         _buildSectionCard(
           context,
@@ -353,8 +489,8 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
           const SizedBox(height: 12),
           _buildSectionCard(
             context,
-            title: '전화번호 조건',
-            subtitle: '발신번호에 포함된 숫자 또는 패턴을 추가하세요.',
+            title: senderCardTitle,
+            subtitle: senderCardSubtitle,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -365,7 +501,12 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
                     children: _senderConditions
                         .map(
                           (item) => InputChip(
-                            avatar: const Icon(Icons.phone_outlined, size: 16),
+                            avatar: Icon(
+                              onlyNotification
+                                  ? Icons.notifications_outlined
+                                  : Icons.phone_outlined,
+                              size: 16,
+                            ),
                             label: Text(item),
                             onDeleted: () =>
                                 setState(() => _senderConditions.remove(item)),
@@ -378,11 +519,11 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
                 OutlinedButton.icon(
                   onPressed: () => _addItemTo(
                     _senderConditions,
-                    title: '전화번호 조건 추가',
-                    hint: '예: 1588* 또는 01012345678',
+                    title: senderDialogTitle,
+                    hint: senderDialogHint,
                   ),
                   icon: const Icon(Icons.add_rounded),
-                  label: const Text('발신번호 추가'),
+                  label: Text(senderButtonLabel),
                 ),
               ],
             ),
@@ -572,9 +713,14 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
   }
 
   Widget _buildSummaryStep(BuildContext context) {
+    final senderLabel = _allowNotification && !_allowSms && !_allowMms
+        ? '제목'
+        : _allowNotification
+            ? '발신/제목'
+            : '전화번호';
     final conditionText = _forwardAll
         ? '모두 전달하기'
-        : '전화번호 ${_senderConditions.length}개 / 메시지 ${_messageConditions.length}개';
+        : '$senderLabel ${_senderConditions.length}개 / 메시지 ${_messageConditions.length}개';
 
     return Column(
       children: [
@@ -592,6 +738,8 @@ class _FilterCreateWizardPageState extends State<FilterCreateWizardPage> {
               ),
               const Divider(height: 12),
               _buildSummaryRow(context, '수신 유형', _messageTypeLabel()),
+              if (_allowNotification)
+                _buildSummaryRow(context, '대상 앱', _selectedAppsSummary()),
               _buildSummaryRow(context, '전달 조건', conditionText),
               _buildSummaryRow(
                 context,

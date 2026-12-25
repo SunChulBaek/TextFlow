@@ -44,6 +44,14 @@ class ForwardingHistoryEntry {
     };
   }
 
+  String get messageTypeLabel {
+    return switch (messageType) {
+      'mms' => 'MMS',
+      'notification' => '앱 알림',
+      _ => 'SMS',
+    };
+  }
+
   String get transportLabel {
     return switch (transport) {
       'mms' => 'MMS',
@@ -73,15 +81,20 @@ class ForwardingHistoryEntry {
 
     final rawError = (map['errorDetail'] as String?)?.trim();
 
+    final rawType = (map['messageType'] as String?)?.trim().toLowerCase() ?? 'sms';
+    final messageType = switch (rawType) {
+      'mms' => 'mms',
+      'notification' => 'notification',
+      _ => 'sms',
+    };
+
     return ForwardingHistoryEntry(
       id: (map['id'] as String?)?.trim() ?? '',
       timestamp: DateTime.fromMillisecondsSinceEpoch(epochMs),
       filterTitle: (map['filterTitle'] as String?)?.trim().isNotEmpty == true
           ? (map['filterTitle'] as String).trim()
           : '자동 전달',
-      messageType: (map['messageType'] as String?)?.toLowerCase() == 'mms'
-          ? 'mms'
-          : 'sms',
+      messageType: messageType,
       sender: (map['sender'] as String?)?.trim().isNotEmpty == true
           ? (map['sender'] as String).trim()
           : '알 수 없음',

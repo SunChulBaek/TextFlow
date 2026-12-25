@@ -39,11 +39,15 @@ class _SmsListenerPageState extends State<SmsListenerPage>
   bool _isBatteryOptimizationIgnored = true;
   bool _isMonitorServiceEnabled = false;
   bool _isMonitorServiceRunning = false;
+  bool _isNotificationAccessGranted = false;
+  bool _isNotificationListenerConnected = false;
   bool _isUpdatingService = false;
   int _nextFilterId = 1;
   int _activityTokenSeq = 0;
 
   final List<ForwardingFilter> _filters = [];
+  List<InstalledAppInfo> _installedApps = const [];
+  final Map<String, String> _appNameByPackage = {};
   final Map<int, FilterActivityState> _filterActivities = {};
   final Map<int, Timer> _activityTimers = {};
 
@@ -52,6 +56,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_loadFiltersFromNative());
+    unawaited(_loadInstalledApps());
     unawaited(_initializeSmsHandling());
   }
 
@@ -89,6 +94,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
     }
 
     await _refreshLatestSmsFromStore();
+    _attachProgressStream();
     await _requestPermissionAndStartListening();
     await _refreshReliabilityStatus();
   }
@@ -147,9 +153,23 @@ class _SmsListenerPageState extends State<SmsListenerPage>
     }
   }
 
+  void _attachProgressStream() {
+    _progressSubscription?.cancel();
+    _progressSubscription = _forwardingProgress.receiveBroadcastStream().listen(
+      (dynamic event) {
+        if (event is Map<Object?, Object?>) {
+          _handleForwardingProgressEvent(event);
+        }
+      },
+      onError: (_) {
+        // 진행 이벤트 스트림 오류는 수신 기능을 중단하지 않습니다.
+      },
+      cancelOnError: false,
+    );
+  }
+
   Future<void> _startListening() async {
     await _smsSubscription?.cancel();
-    await _progressSubscription?.cancel();
 
     if (!mounted) {
       return;
@@ -175,13 +195,15 @@ class _SmsListenerPageState extends State<SmsListenerPage>
           return;
         }
 
-        SmsEvent.fromMap(event);
+        final parsed = SmsEvent.fromMap(event);
         if (!mounted) {
           return;
         }
 
         setState(() {
-          _statusMessage = '새 메시지를 수신했습니다';
+          _statusMessage = parsed.messageType == 'notification'
+              ? '새 앱 알림을 수신했습니다'
+              : '새 메시지를 수신했습니다';
           _errorMessage = null;
           _isListening = true;
         });
@@ -200,17 +222,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       cancelOnError: false,
     );
 
-    _progressSubscription = _forwardingProgress.receiveBroadcastStream().listen(
-      (dynamic event) {
-        if (event is Map<Object?, Object?>) {
-          _handleForwardingProgressEvent(event);
-        }
-      },
-      onError: (_) {
-        // 진행 이벤트 스트림 오류는 수신 기능을 중단하지 않습니다.
-      },
-      cancelOnError: false,
-    );
+    _attachProgressStream();
   }
 
   void _handleForwardingProgressEvent(Map<Object?, Object?> event) {
@@ -383,6 +395,15 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       if (status == null || !mounted) {
         return;
       }
+      final isNotificationGranted = _asBool(
+        status['isNotificationAccessGranted'],
+        fallback: false,
+      );
+      final isNotificationConnected = _asBool(
+        status['isNotificationListenerConnected'],
+        fallback: false,
+      );
+
       setState(() {
         _reliabilityLoaded = true;
         _isBatteryOptimizationIgnored = _asBool(
@@ -397,11 +418,110 @@ class _SmsListenerPageState extends State<SmsListenerPage>
           status['isMonitorServiceRunning'],
           fallback: false,
         );
+        _isNotificationAccessGranted = isNotificationGranted;
+        _isNotificationListenerConnected = isNotificationConnected;
       });
+
+      if (isNotificationGranted && !isNotificationConnected) {
+        unawaited(_requestNotificationListenerRebind());
+      }
     } on MissingPluginException {
       // 테스트/비안드로이드 환경 무시
     } catch (_) {
       // 상태 조회 실패 무시
+    }
+  }
+
+  Future<void> _requestNotificationListenerRebind() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      await _systemControl.invokeMethod('requestNotificationListenerRebind');
+    } catch (_) {
+      // 재바인딩 요청 실패 무시
+    }
+  }
+
+  Future<void> _openNotificationListenerSettings() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      await _systemControl.invokeMethod('openNotificationListenerSettings');
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage = '알림 접근 설정 화면 열기 실패: $error';
+      });
+    }
+  }
+
+  Future<void> _loadInstalledApps() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      final rawList =
+          await _systemControl.invokeListMethod<Object?>('getInstalledApps') ??
+              const [];
+      final parsed = <InstalledAppInfo>[];
+      final nameMap = <String, String>{};
+      for (final raw in rawList) {
+        if (raw is Map<Object?, Object?>) {
+          final app = InstalledAppInfo.fromMap(raw);
+          if (app.packageName.isNotEmpty) {
+            parsed.add(app);
+            nameMap[app.packageName] = app.appName;
+          }
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _installedApps = parsed;
+        _appNameByPackage
+          ..clear()
+          ..addAll(nameMap);
+      });
+    } catch (_) {
+      // 앱 목록 사전 로딩 실패 시 피커에서 재시도합니다.
+    }
+  }
+
+  Future<void> _promptNotificationAccessIfNeeded(FilterDraft draft) async {
+    if (!Platform.isAndroid ||
+        !draft.allowNotification ||
+        !draft.enabled ||
+        _isNotificationAccessGranted ||
+        !mounted) {
+      return;
+    }
+
+    final shouldOpen = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('알림 접근 권한 필요'),
+        content: const Text(
+          '선택한 앱의 알림 내용을 포워딩하려면 Android 알림 접근 권한에서 TextFlow를 허용해야 합니다. 지금 설정 화면으로 이동할까요?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('나중에'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('설정 열기'),
+          ),
+        ],
+      ),
+    );
+    if (shouldOpen == true && mounted) {
+      await _openNotificationListenerSettings();
     }
   }
 
@@ -516,7 +636,10 @@ class _SmsListenerPageState extends State<SmsListenerPage>
   Future<void> _addFilter() async {
     final result = await Navigator.of(context).push<FilterWizardResult>(
       MaterialPageRoute(
-        builder: (_) => FilterCreateWizardPage(nextIndex: _nextFilterId),
+        builder: (_) => FilterCreateWizardPage(
+          nextIndex: _nextFilterId,
+          installedApps: _installedApps,
+        ),
       ),
     );
     final draft = result?.draft;
@@ -529,6 +652,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       title: draft.title,
       allowSms: draft.allowSms,
       allowMms: draft.allowMms,
+      allowNotification: draft.allowNotification,
+      appPackages: draft.appPackages,
       forwardAll: draft.forwardAll,
       ignoreCase: draft.ignoreCase,
       useWildcard: draft.useWildcard,
@@ -543,6 +668,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       _filters.add(filter);
     });
     await _syncFiltersToNative();
+    await _promptNotificationAccessIfNeeded(draft);
   }
 
   FilterDraft _toDraft(ForwardingFilter filter) {
@@ -551,6 +677,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       enabled: filter.enabled,
       allowSms: filter.allowSms,
       allowMms: filter.allowMms,
+      allowNotification: filter.allowNotification,
+      appPackages: List<String>.from(filter.appPackages),
       forwardAll: filter.forwardAll,
       ignoreCase: filter.ignoreCase,
       useWildcard: filter.useWildcard,
@@ -569,6 +697,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
         builder: (_) => FilterCreateWizardPage(
           nextIndex: current.id,
           initialDraft: _toDraft(current),
+          installedApps: _installedApps,
         ),
       ),
     );
@@ -597,6 +726,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
         title: draft.title,
         allowSms: draft.allowSms,
         allowMms: draft.allowMms,
+        allowNotification: draft.allowNotification,
+        appPackages: draft.appPackages,
         forwardAll: draft.forwardAll,
         ignoreCase: draft.ignoreCase,
         useWildcard: draft.useWildcard,
@@ -609,16 +740,34 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       );
     });
     await _syncFiltersToNative();
+    await _promptNotificationAccessIfNeeded(draft);
   }
 
   String _messageTypeLabel(ForwardingFilter filter) {
+    final parts = <String>[];
     if (filter.allowSms && filter.allowMms) {
-      return 'SMS/MMS';
+      parts.add('SMS/MMS');
+    } else if (filter.allowSms) {
+      parts.add('SMS');
+    } else if (filter.allowMms) {
+      parts.add('MMS');
     }
-    if (filter.allowSms) {
-      return 'SMS';
+    if (filter.allowNotification) {
+      parts.add('앱 알림');
     }
-    return 'MMS';
+    return parts.isEmpty ? '유형 없음' : parts.join(' · ');
+  }
+
+  String? _appTargetLabel(ForwardingFilter filter) {
+    if (!filter.allowNotification || filter.appPackages.isEmpty) {
+      return null;
+    }
+    final firstPkg = filter.appPackages.first;
+    final firstName = _appNameByPackage[firstPkg] ?? firstPkg;
+    if (filter.appPackages.length == 1) {
+      return firstName;
+    }
+    return '$firstName 외 ${filter.appPackages.length - 1}';
   }
 
   String _conditionLabel(ForwardingFilter filter) {
@@ -704,6 +853,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       title: title,
       allowSms: _asBool(map['allowSms'], fallback: true),
       allowMms: _asBool(map['allowMms'], fallback: true),
+      allowNotification: _asBool(map['allowNotification'], fallback: false),
+      appPackages: _asStringList(map['appPackages']),
       forwardAll: _asBool(map['forwardAll'], fallback: true),
       ignoreCase: _asBool(map['ignoreCase'], fallback: true),
       useWildcard: _asBool(map['useWildcard'], fallback: false),
@@ -773,6 +924,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
       'enabled': filter.enabled,
       'allowSms': filter.allowSms,
       'allowMms': filter.allowMms,
+      'allowNotification': filter.allowNotification,
+      'appPackages': List<String>.from(filter.appPackages),
       'forwardAll': filter.forwardAll,
       'ignoreCase': filter.ignoreCase,
       'useWildcard': filter.useWildcard,
@@ -842,6 +995,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final activeCount = _filters.where((f) => f.enabled).length;
+    final hasActiveNotificationFilter =
+        _filters.any((f) => f.enabled && f.allowNotification);
     final hasPermission = _permissionStatus?.isGranted == true;
 
     return Padding(
@@ -996,6 +1151,77 @@ class _SmsListenerPageState extends State<SmsListenerPage>
                   ),
                 ),
               ],
+              if (hasActiveNotificationFilter && !_isNotificationAccessGranted) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.notifications_off_outlined,
+                        size: 18,
+                        color: scheme.onErrorContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '앱 알림 포워딩을 위해 알림 접근 권한이 필요합니다.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onErrorContainer,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () =>
+                            unawaited(_openNotificationListenerSettings()),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        child: const Text('권한 설정'),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (hasActiveNotificationFilter &&
+                  _isNotificationAccessGranted) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Icon(
+                      _isNotificationListenerConnected
+                          ? Icons.notifications_active_outlined
+                          : Icons.notifications_outlined,
+                      size: 16,
+                      color: _isNotificationListenerConnected
+                          ? const Color(0xFF059669)
+                          : scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _isNotificationListenerConnected
+                            ? '앱 알림 감지 활성 · 선택한 앱 알림 대기 중'
+                            : '알림 접근 허용됨 · 리스너 연결 대기 중',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ],
         ),
@@ -1055,7 +1281,9 @@ class _SmsListenerPageState extends State<SmsListenerPage>
           ? Icons.send_rounded
           : hasUrl
               ? Icons.webhook_rounded
-              : Icons.mark_chat_unread_outlined,
+              : filter.allowNotification && !filter.allowSms && !filter.allowMms
+                  ? Icons.notifications_active_outlined
+                  : Icons.mark_chat_unread_outlined,
     };
 
     final List<Color> gradientColors = switch (activity.phase) {
@@ -1182,6 +1410,8 @@ class _SmsListenerPageState extends State<SmsListenerPage>
                     runSpacing: 4,
                     children: [
                       _buildMetaChip(context, _messageTypeLabel(filter)),
+                      if (_appTargetLabel(filter) case final appLabel?)
+                        _buildMetaChip(context, appLabel),
                       _buildMetaChip(context, _conditionLabel(filter)),
                       _buildMetaChip(context, _destinationSummary(filter)),
                     ],
@@ -1258,7 +1488,7 @@ class _SmsListenerPageState extends State<SmsListenerPage>
             ),
             const SizedBox(height: 8),
             Text(
-              '수신된 SMS/MMS를 원하는 전화번호나 텔레그램으로\n자동 전달하는 필터를 만들어 보세요.',
+              '수신된 SMS/MMS나 앱 알림을 원하는 전화번호·텔레그램으로\n자동 전달하는 필터를 만들어 보세요.',
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
                 height: 1.45,

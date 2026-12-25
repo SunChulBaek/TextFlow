@@ -80,5 +80,24 @@ void main() {
       expect(webhookEntry.transportLabel, 'Webhook');
       expect(webhookEntry.isFailure, isTrue);
     });
+
+    test('parses app notification message type and label', () {
+      final entry = ForwardingHistoryEntry.fromMap({
+        'id': 'rec-5',
+        'timestamp': 1700000030000,
+        'filterTitle': '카카오톡 알림',
+        'messageType': 'notification',
+        'sender': '카카오톡 · 홍길동',
+        'destination': 'Telegram (123456789)',
+        'bodyPreview': '오늘 회의 3시입니다',
+        'transport': 'telegram',
+        'status': 'sent',
+      });
+
+      expect(entry.messageType, 'notification');
+      expect(entry.messageTypeLabel, '앱 알림');
+      expect(entry.sender, '카카오톡 · 홍길동');
+      expect(entry.isSuccess, isTrue);
+    });
   });
 }

@@ -16,6 +16,8 @@ data class ForwardingFilterConfig(
 	val enabled: Boolean,
 	val allowSms: Boolean,
 	val allowMms: Boolean,
+	val allowNotification: Boolean = false,
+	val appPackages: List<String> = emptyList(),
 	val forwardAll: Boolean,
 	val ignoreCase: Boolean,
 	val useWildcard: Boolean,
@@ -55,6 +57,8 @@ object FilterConfigStorage {
 				put("enabled", raw["enabled"] as? Boolean ?: true)
 				put("allowSms", raw["allowSms"] as? Boolean ?: true)
 				put("allowMms", raw["allowMms"] as? Boolean ?: true)
+				put("allowNotification", raw["allowNotification"] as? Boolean ?: false)
+				put("appPackages", JSONArray((raw["appPackages"] as? List<*>) ?: emptyList<Any?>()))
 				put("forwardAll", raw["forwardAll"] as? Boolean ?: true)
 				put("ignoreCase", raw["ignoreCase"] as? Boolean ?: true)
 				put("useWildcard", raw["useWildcard"] as? Boolean ?: false)
@@ -91,6 +95,8 @@ object FilterConfigStorage {
 					enabled = item.optBoolean("enabled", true),
 					allowSms = item.optBoolean("allowSms", true),
 					allowMms = item.optBoolean("allowMms", true),
+					allowNotification = item.optBoolean("allowNotification", false),
+					appPackages = item.optStringList("appPackages"),
 					forwardAll = item.optBoolean("forwardAll", true),
 					ignoreCase = item.optBoolean("ignoreCase", true),
 					useWildcard = item.optBoolean("useWildcard", false),
@@ -160,9 +166,23 @@ private object ForwardingLoopGuard {
 }
 
 object SmsForwardingEngine {
+	fun hasEnabledNotificationFilterForPackage(context: Context, packageName: String): Boolean {
+		val cleanPkg = packageName.trim()
+		if (cleanPkg.isEmpty()) {
+			return false
+		}
+		return FilterConfigStorage.loadFilters(context).any { filter ->
+			filter.enabled &&
+				filter.allowNotification &&
+				filter.appPackages.any { it.equals(cleanPkg, ignoreCase = true) }
+		}
+	}
+
 	fun forwardIfMatched(context: Context, event: Map<String, Any?>) {
 		val messageType = (event["messageType"] as? String)?.lowercase() ?: "sms"
 		val address = (event["address"] as? String).orEmpty()
+		val packageName = (event["packageName"] as? String)?.trim().orEmpty()
+		val notifTitle = (event["title"] as? String)?.trim().orEmpty()
 		val body = (event["body"] as? String).orEmpty()
 		val receivedAt = when (val raw = event["receivedAt"]) {
 			is Long -> raw
@@ -171,13 +191,15 @@ object SmsForwardingEngine {
 			else -> System.currentTimeMillis()
 		}
 
-		val normalizedSender = normalizeAddressForMatch(address, keepWildcard = false)
-		if (ForwardingLoopGuard.isLikelySelfLoop(normalizedSender, body)) {
-			Log.w(
-				forwardingTag,
-				"자기 번호 무한 포워딩 루프 감지 → 전달 건너뜀 ($messageType from $address)",
-			)
-			return
+		if (messageType != "notification") {
+			val normalizedSender = normalizeAddressForMatch(address, keepWildcard = false)
+			if (ForwardingLoopGuard.isLikelySelfLoop(normalizedSender, body)) {
+				Log.w(
+					forwardingTag,
+					"자기 번호 무한 포워딩 루프 감지 → 전달 건너뜀 ($messageType from $address)",
+				)
+				return
+			}
 		}
 
 		val filters = FilterConfigStorage.loadFilters(context)
@@ -190,7 +212,8 @@ object SmsForwardingEngine {
 			.asSequence()
 			.filter { it.enabled }
 			.filter { matchesType(it, messageType) }
-			.filter { matchesConditions(it, address, body) }
+			.filter { matchesAppPackage(it, messageType, packageName) }
+			.filter { matchesConditions(it, messageType, address, notifTitle, body) }
 			.toList()
 
 		if (matchedFilters.isEmpty()) {
@@ -279,17 +302,47 @@ object SmsForwardingEngine {
 	private fun matchesType(filter: ForwardingFilterConfig, messageType: String): Boolean {
 		return when (messageType) {
 			"mms" -> filter.allowMms
+			"notification" -> filter.allowNotification
 			else -> filter.allowSms
 		}
 	}
 
-	private fun matchesConditions(filter: ForwardingFilterConfig, address: String, body: String): Boolean {
+	private fun matchesAppPackage(
+		filter: ForwardingFilterConfig,
+		messageType: String,
+		packageName: String,
+	): Boolean {
+		if (messageType != "notification") {
+			return true
+		}
+		if (packageName.isBlank() || filter.appPackages.isEmpty()) {
+			return false
+		}
+		return filter.appPackages.any { it.equals(packageName, ignoreCase = true) }
+	}
+
+	private fun matchesConditions(
+		filter: ForwardingFilterConfig,
+		messageType: String,
+		address: String,
+		notifTitle: String,
+		body: String,
+	): Boolean {
 		if (filter.forwardAll) {
 			return true
 		}
 
-		val senderMatched = filter.senderConditions.any { condition ->
-			matchesSenderCondition(address, condition, filter.useWildcard)
+		val senderMatched = if (messageType == "notification") {
+			val targetTitle = notifTitle.ifBlank { address }
+			filter.senderConditions.any { condition ->
+				matchesCondition(targetTitle, condition, filter.ignoreCase, filter.useWildcard) ||
+					(targetTitle != address &&
+						matchesCondition(address, condition, filter.ignoreCase, filter.useWildcard))
+			}
+		} else {
+			filter.senderConditions.any { condition ->
+				matchesSenderCondition(address, condition, filter.useWildcard)
+			}
 		}
 		if (senderMatched) {
 			return true

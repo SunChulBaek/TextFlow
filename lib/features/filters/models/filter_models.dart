@@ -1,9 +1,30 @@
+class InstalledAppInfo {
+  const InstalledAppInfo({
+    required this.packageName,
+    required this.appName,
+  });
+
+  final String packageName;
+  final String appName;
+
+  factory InstalledAppInfo.fromMap(Map<Object?, Object?> map) {
+    final pkg = (map['packageName'] as String?)?.trim() ?? '';
+    final name = (map['appName'] as String?)?.trim() ?? '';
+    return InstalledAppInfo(
+      packageName: pkg,
+      appName: name.isNotEmpty ? name : pkg,
+    );
+  }
+}
+
 class ForwardingFilter {
   ForwardingFilter({
     required this.id,
     required this.title,
     required this.allowSms,
     required this.allowMms,
+    this.allowNotification = false,
+    this.appPackages = const [],
     required this.forwardAll,
     required this.ignoreCase,
     required this.useWildcard,
@@ -19,6 +40,8 @@ class ForwardingFilter {
   final String title;
   final bool allowSms;
   final bool allowMms;
+  final bool allowNotification;
+  final List<String> appPackages;
   final bool forwardAll;
   final bool ignoreCase;
   final bool useWildcard;
@@ -36,6 +59,8 @@ class FilterDraft {
     required this.enabled,
     required this.allowSms,
     required this.allowMms,
+    this.allowNotification = false,
+    this.appPackages = const [],
     required this.forwardAll,
     required this.ignoreCase,
     required this.useWildcard,
@@ -50,6 +75,8 @@ class FilterDraft {
   final bool enabled;
   final bool allowSms;
   final bool allowMms;
+  final bool allowNotification;
+  final List<String> appPackages;
   final bool forwardAll;
   final bool ignoreCase;
   final bool useWildcard;

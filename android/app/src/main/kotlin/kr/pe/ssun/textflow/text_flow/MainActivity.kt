@@ -2,6 +2,7 @@ package kr.pe.ssun.textflow.text_flow
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -13,6 +14,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.text.Collator
+import java.util.Locale
 import java.util.concurrent.Executors
 
 private const val smsEventsChannel = "textflow/sms_events"
@@ -97,6 +100,7 @@ object SmsEventBridge {
 }
 
 class MainActivity : FlutterActivity() {
+	private val mainHandler = Handler(Looper.getMainLooper())
 	private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
 		Thread(runnable, "TextFlowMainIo")
 	}
@@ -195,6 +199,26 @@ class MainActivity : FlutterActivity() {
 						}
 						result.success(true)
 					}
+					"openNotificationListenerSettings" -> {
+						val launched = openNotificationListenerSettings()
+						result.success(launched)
+					}
+					"requestNotificationListenerRebind" -> {
+						AppNotificationListenerService.requestRebindIfNeeded(applicationContext)
+						result.success(buildReliabilityStatus())
+					}
+					"getInstalledApps" -> {
+						ioExecutor.execute {
+							val apps = runCatching { queryInstalledLaunchableApps() }
+								.onFailure { error ->
+									Log.e(mainActivityTag, "설치된 앱 목록 조회 실패", error)
+								}
+								.getOrDefault(emptyList())
+							mainHandler.post {
+								runCatching { result.success(apps) }
+							}
+						}
+					}
 					else -> result.notImplemented()
 				}
 			}
@@ -227,7 +251,64 @@ class MainActivity : FlutterActivity() {
 			"isBatteryOptimizationIgnored" to isBatteryIgnored,
 			"isMonitorServiceEnabled" to MonitorServicePrefs.isEnabled(applicationContext),
 			"isMonitorServiceRunning" to SmsMonitorService.isRunning(),
+			"isNotificationAccessGranted" to AppNotificationListenerService.isAccessGranted(applicationContext),
+			"isNotificationListenerConnected" to AppNotificationListenerService.isConnected(),
 		)
+	}
+
+	private fun openNotificationListenerSettings(): Boolean {
+		val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+			Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+		} else {
+			"android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
+		}
+		val intent = Intent(action)
+		return runCatching {
+			startActivity(intent)
+			true
+		}.onFailure { error ->
+			Log.e(mainActivityTag, "알림 접근 설정 화면 열기 실패", error)
+		}.getOrDefault(false)
+	}
+
+	private fun queryInstalledLaunchableApps(): List<Map<String, String>> {
+		val pm = packageManager
+		val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+			addCategory(Intent.CATEGORY_LAUNCHER)
+		}
+		val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
+		} else {
+			@Suppress("DEPRECATION")
+			pm.queryIntentActivities(mainIntent, 0)
+		}
+
+		val byPackage = LinkedHashMap<String, String>()
+		resolved.forEach { info ->
+			val pkg = info.activityInfo?.packageName?.trim().orEmpty()
+			if (pkg.isEmpty() || pkg == packageName || byPackage.containsKey(pkg)) {
+				return@forEach
+			}
+			val label = runCatching {
+				info.loadLabel(pm)?.toString()?.trim().orEmpty()
+			}.getOrDefault("")
+			byPackage[pkg] = label.ifEmpty { pkg }
+		}
+
+		val collator = Collator.getInstance(Locale.getDefault()).apply {
+			strength = Collator.PRIMARY
+		}
+		return byPackage.entries
+			.sortedWith { a, b ->
+				val cmp = collator.compare(a.value, b.value)
+				if (cmp != 0) cmp else a.key.compareTo(b.key)
+			}
+			.map { (pkg, name) ->
+				mapOf(
+					"packageName" to pkg,
+					"appName" to name,
+				)
+			}
 	}
 
 	private fun openBatteryOptimizationSettings(): Boolean {
@@ -263,6 +344,8 @@ private fun ForwardingFilterConfig.toChannelMap(): Map<String, Any?> {
 		"enabled" to enabled,
 		"allowSms" to allowSms,
 		"allowMms" to allowMms,
+		"allowNotification" to allowNotification,
+		"appPackages" to appPackages,
 		"forwardAll" to forwardAll,
 		"ignoreCase" to ignoreCase,
 		"useWildcard" to useWildcard,
